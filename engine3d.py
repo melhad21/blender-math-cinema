@@ -198,7 +198,7 @@ def generate_blender_code(scene: dict, target_dur: float, fps: int = 24) -> str:
         "   `scene.render.image_settings.file_format = 'FFMPEG'; scene.render.ffmpeg.format = 'MPEG4'; scene.render.ffmpeg.codec = 'H264'`\n"
         f"   `scene.render.filepath = 'build/raw_{scene['scene_num']}.mp4'`\n"
         "3. NATIVE UNREAL-STYLE FOG GLOW COMPOSITOR:\n"
-        "   Enable `scene.use_nodes = True`, clear nodes, add `CompositorNodeRLayers`, `CompositorNodeGlare` (set `glare_type = 'FOG_GLOW'`, `quality = 'MEDIUM'`, `threshold = 0.8`, `mix = 0.0`, `size = 7`), and `CompositorNodeComposite`, and link them.\n"
+        "   Enable `scene.Emission neon lighting (NO scene.node_tree, NO use_nodes, NO Compositor) = True`, clear nodes, add `CompositorNodeRLayers`, `CompositorNodeGlare` (set `glare_type = 'FOG_GLOW'`, `quality = 'MEDIUM'`, `threshold = 0.8`, `mix = 0.0`, `size = 7`), and `CompositorNodeComposite`, and link them.\n"
         "4. WORLD, FLOOR & NEON MATERIALS:\n"
         "   - Create a World with dark midnight-blue background `(0.008, 0.012, 0.028, 1.0)`.\n"
         "   - Add a large dark reflective metallic floor plane at `z = -2.2` (`Base Color = (0.02, 0.025, 0.05, 1)`, `Metallic = 0.85`, `Roughness = 0.18`) so neon 3D objects reflect on the ground!\n"
