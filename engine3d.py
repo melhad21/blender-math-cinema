@@ -59,6 +59,18 @@ NVIDIA_FREE_MODELS = [
 # ==============================================================================
 # NVIDIA NIM STREAMING CLIENT (REASONING-SAFE, HANG-PROOF, ZERO-400)
 # ==============================================================================
+
+
+
+
+
+
+
+
+# ==============================================================================
+# ROBUST JSON & PYTHON EXTRACTORS
+# ==============================================================================
+
 def _strip_think_tags(text: str) -> str:
     text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S | re.I)
     if "<think>" in text and "</think>" not in text:
@@ -66,94 +78,102 @@ def _strip_think_tags(text: str) -> str:
     return text.strip()
 
 
-def _read_sse_stream(resp, t0: float, hard_cap: float = 110.0) -> str:
-    out_parts = []
-    for raw_line in resp.iter_lines(decode_unicode=True):
-        if (time.monotonic() - t0) > hard_cap:
-            break
-        if not raw_line or not raw_line.startswith("data:"):
-            continue
-        data_str = raw_line[5:].strip()
-        if data_str == "[DONE]":
-            break
-        try:
-            evt = json.loads(data_str)
-            choices = evt.get("choices") or []
-            if choices:
-                delta = choices[0].get("delta") or {}
-                piece = delta.get("content")
-                if piece:
-                    out_parts.append(piece)
-        except Exception:
-            continue
-    return _strip_think_tags("".join(out_parts))
+def _build_cloud_chain() -> list:
+    chain = []
+    # 0) FreeLLMAPI (إيلا كان عندك رابط عام / Tunnel خدام فالبيسي)
+    fl_key = os.environ.get("FREELLMAPI_API_KEY", "").strip()
+    fl_url = os.environ.get("FREELLMAPI_URL", "").strip()
+    if fl_key and fl_url:
+        ep = fl_url.rstrip("/")
+        if not ep.endswith("/chat/completions"):
+            ep = ep + "/chat/completions" if ep.endswith("/v1") else ep + "/v1/chat/completions"
+        chain.append(("FreeLLMAPI", ep, fl_key, "auto", 25))
+
+    # 1) Groq — أسرع سيرفر سحابي فالعالم (1-3 ثواني للمشهد، زيرو Timeout!)
+    gq = os.environ.get("GROQ_API_KEY", "").strip()
+    if gq:
+        u = "https://api.groq.com/openai/v1/chat/completions"
+        for m in ("llama-3.3-70b-versatile", "qwen/qwen3-32b", "openai/gpt-oss-120b"):
+            chain.append(("Groq", u, gq, m, 35))
+
+    # 2) OpenRouter — موديلات فابور قوية فالكود
+    ork = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if ork:
+        u = "https://openrouter.ai/api/v1/chat/completions"
+        for m in ("openrouter/free", "deepseek/deepseek-chat-v3-0324:free", "qwen/qwen3-coder:free"):
+            chain.append(("OpenRouter", u, ork, m, 45))
+
+    # 3) Zhipu BigModel (GLM-4-Flash فابور وسريع)
+    zp = os.environ.get("ZHIPU_API_KEY", "").strip()
+    if zp:
+        chain.append(("Zhipu", "https://open.bigmodel.cn/api/paas/v4/chat/completions", zp, "glm-4-flash", 40))
+
+    # 4) Mistral (Codestral / Small)
+    ms = os.environ.get("MISTRAL_API_KEY", "").strip()
+    if ms:
+        u = "https://api.mistral.ai/v1/chat/completions"
+        for m in ("codestral-latest", "mistral-small-latest"):
+            chain.append(("Mistral", u, ms, m, 40))
+
+    # 5) NVIDIA NIM (احتياط أخير)
+    nv = os.environ.get("NVIDIA_API_KEY", "").strip()
+    if nv:
+        for m in ("moonshotai/kimi-k3.1-pro", "z-ai/glm-5.3-flash"):
+            chain.append(("NVIDIA-NIM", NVIDIA_URL, nv, m, 45))
+
+    return chain
 
 
-def _stream_nvidia_nim(api_key: str, model: str, prompt: str, use_reasoning_effort: bool, temp: float, max_tokens: int = 10000) -> str:
+def _call_openai_compat(url: str, api_key: str, model: str, prompt: str, read_to: int = 40, max_tokens: int = 6000) -> str:
     import requests
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "Accept": "text/event-stream",
     }
+    if "openrouter.ai" in url:
+        headers["HTTP-Referer"] = "https://github.com/melhad21/blender-math-cinema"
+        headers["X-Title"] = "Blender Math Cinema"
+
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": temp,
+        "temperature": 0.45,
         "max_tokens": max_tokens,
-        "stream": True,
     }
-    if use_reasoning_effort:
-        payload["reasoning_effort"] = "high"
-
-    t0 = time.monotonic()
-    with requests.post(NVIDIA_URL, headers=headers, json=payload, stream=True, timeout=(15, 30)) as resp:
-        if resp.status_code == 400 and use_reasoning_effort:
-            payload.pop("reasoning_effort", None)
-            with requests.post(NVIDIA_URL, headers=headers, json=payload, stream=True, timeout=(15, 30)) as resp2:
-                if resp2.status_code != 200:
-                    raise RuntimeError(f"HTTP {resp2.status_code}: {resp2.text[:250]}")
-                return _read_sse_stream(resp2, t0)
-        if resp.status_code != 200:
-            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:250]}")
-        return _read_sse_stream(resp, t0)
+    resp = requests.post(url, headers=headers, json=payload, timeout=(8, read_to))
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:220]}")
+    data = resp.json()
+    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+    return _strip_think_tags(content)
 
 
-def call_llm(prompt: str, validator, max_tokens: int = 10000):
-    nv_key = os.environ.get("NVIDIA_API_KEY", "").strip()
-    if not nv_key:
-        raise RuntimeError(
-            "NVIDIA_API_KEY is missing! Run: gh secret set NVIDIA_API_KEY --body 'nvapi-...'"
-        )
+def call_llm(prompt: str, validator, max_tokens: int = 6000):
+    chain = _build_cloud_chain()
+    if not chain:
+        raise RuntimeError("No cloud AI API keys found in GitHub Secrets!")
     last_err = ""
-    for model, use_effort, temp in NVIDIA_FREE_MODELS:
+    for prov, url, key, model, read_to in chain:
         for attempt in range(2):
             try:
                 t0 = time.monotonic()
-                print(f"[NVIDIA NIM] Calling {model} (try {attempt + 1})...", flush=True)
-                raw = _stream_nvidia_nim(
-                    nv_key, model, prompt,
-                    use_reasoning_effort=use_effort, temp=temp, max_tokens=max_tokens,
-                )
+                print(f"[AI] {prov} -> {model} (try {attempt + 1})...", flush=True)
+                raw = _call_openai_compat(url, key, model, prompt, read_to=read_to, max_tokens=min(max_tokens, 6000))
                 parsed = validator(raw)
                 if parsed is not None:
-                    print(f"[NVIDIA NIM] OK via {model} in {time.monotonic() - t0:.1f}s", flush=True)
+                    print(f"[AI] OK via {prov}/{model} in {time.monotonic() - t0:.1f}s!", flush=True)
                     return parsed
-                last_err = f"{model} returned invalid format: {raw[:220]}"
-                print(f"[NVIDIA NIM] Invalid format from {model} (try {attempt + 1})", flush=True)
+                last_err = f"{prov}/{model} invalid format: {raw[:200]}"
+                print(f"[AI] Invalid format from {prov}/{model}", flush=True)
             except Exception as exc:
                 err_s = str(exc)
-                last_err = f"{model}: {err_s}"
-                print(f"[NVIDIA NIM] {last_err}", flush=True)
-                if any(c in err_s for c in ("HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410", "HTTP 429")):
+                last_err = f"{prov}/{model}: {err_s}"
+                print(f"[AI] {last_err}", flush=True)
+                if any(c in err_s for c in ("HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410", "HTTP 429", "ConnectionError", "ConnectTimeout")):
                     break
-                time.sleep(1.5)
-    raise RuntimeError(f"All NVIDIA NIM Free models failed. Last error: {last_err}")
+                time.sleep(1.0)
+    raise RuntimeError(f"All cloud AI providers failed. Last error: {last_err}")
 
-
-# ==============================================================================
-# ROBUST JSON & PYTHON EXTRACTORS
-# ==============================================================================
 def _fix_invalid_json_escapes(s: str) -> str:
     out, i, n = [], 0, len(s)
     while i < n:
