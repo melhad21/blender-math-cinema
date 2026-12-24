@@ -23,6 +23,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install OpenCode (DeepSeek Free)
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
+          opencode --version
+
       - name: Setup Plan Tools
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
@@ -30,7 +38,6 @@ jobs:
       - name: AI 3D Storyboard, Voice (Puck) & Blender Code
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
           VIDEO_TOPIC: ${{ inputs.topic }}
           USER_FEEDBACK: ${{ inputs.feedback }}
           AUDIO_MODE: ${{ inputs.audio_mode }}
@@ -71,8 +78,6 @@ jobs:
 
       - name: Render 3D Scene ${{ matrix.scene }} + Glass HUD (1080p)
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
           AUDIO_MODE: ${{ inputs.audio_mode }}
         run: python3 engine3d.py --step render --scene ${{ matrix.scene }}
       - name: Upload Scene ${{ matrix.scene }}
@@ -101,8 +106,6 @@ jobs:
           path: build_parts/
       - name: Merge & Master 1080p Final Video (Progress Bar + Captions + Ducking)
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
           AUDIO_MODE: ${{ inputs.audio_mode }}
         run: |
           mkdir -p build

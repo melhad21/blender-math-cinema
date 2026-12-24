@@ -16,7 +16,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 API_LOCK = threading.Lock()
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-FREEAI_KEY = os.environ.get("FREEAI_API_KEY", "").strip()
 TOPIC = os.environ.get("VIDEO_TOPIC", "Mind-blowing 3D visual proof of the Pythagorean Theorem with glowing neon cubes")
 FEEDBACK = os.environ.get("USER_FEEDBACK", "")
 AUDIO_MODE = os.environ.get("AUDIO_MODE", "voice").strip().lower()
@@ -50,63 +49,6 @@ def parse_safe_json(raw_text: str) -> dict:
     return json.loads("".join(clean), strict=False)
 
 
-def call_ai_json(prompt: str, required_keys=("blender_code",)) -> dict:
-    if FREEAI_KEY:
-        url = "https://www.freeai.com/api/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {FREEAI_KEY}", "Content-Type": "application/json"}
-        payload = {
-            "model": "auto/coding:free",
-            "messages": [
-                {"role": "system", "content": "Return ONLY valid raw JSON. No markdown fences, no extra text."},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.55,
-        }
-        for attempt in range(1):
-            try:
-                with API_LOCK:
-                    time.sleep(2)
-                    r = requests.post(url, headers=headers, json=payload, timeout=45)
-                if r.status_code == 200:
-                    parsed = parse_safe_json(r.json()["choices"][0]["message"]["content"])
-                    if all(k in parsed and str(parsed[k]).strip() for k in required_keys):
-                        print("Provider: FreeAI (auto/coding:free)", flush=True)
-                        return parsed
-                else:
-                    print(f"FreeAI skipped ({r.status_code}): {r.text[:150]}", flush=True)
-                    time.sleep(5)
-            except Exception as e:
-                print(f"FreeAI error: {e}", flush=True)
-                time.sleep(4)
-
-    if not GEMINI_KEY:
-        raise RuntimeError("FreeAI failed and GEMINI_API_KEY is missing.")
-
-    models = ["gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
-    last_err = ""
-    for rnd in range(3):
-        for m in models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={GEMINI_KEY}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.6},
-            }
-            try:
-                with API_LOCK:
-                    time.sleep(4)
-                    r = requests.post(url, json=payload, timeout=45)
-                if r.status_code == 200:
-                    parts = r.json()["candidates"][0]["content"]["parts"]
-                    txt = "\n".join(p.get("text", "") for p in parts if not p.get("thought") and "text" in p)
-                    parsed = parse_safe_json(txt)
-                    if all(k in parsed for k in required_keys):
-                        print(f"Provider: Gemini ({m})", flush=True)
-                        return parsed
-                last_err = f"{m} -> {r.status_code}"
-                time.sleep(10 + rnd * 8)
-            except Exception as e:
-                last_err = str(e)
-    raise RuntimeError(f"All AI providers failed: {last_err}")
 
 
 def generate_voiceover(text: str, out_wav: str) -> str:
@@ -154,6 +96,61 @@ def get_duration(path: str) -> float:
     ]).decode().strip()
     return float(out)
 
+
+
+def _extract_json_obj(text: str, required_keys):
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).strip()
+    dec = json.JSONDecoder()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict) and all(k in obj for k in required_keys):
+            return obj
+    except Exception:
+        pass
+    for i, ch in enumerate(text):
+        if ch == "{":
+            try:
+                obj, _ = dec.raw_decode(text[i:])
+                if isinstance(obj, dict) and all(k in obj for k in required_keys):
+                    return obj
+            except Exception:
+                continue
+    return None
+
+
+def call_ai_json(prompt: str, required_keys=(), *args, **kwargs):
+    import uuid
+    os.makedirs("build", exist_ok=True)
+    last_err = ""
+    for attempt in range(3):
+        out_file = f"build/_oc_{uuid.uuid4().hex[:8]}.json"
+        req_str = ", ".join(required_keys) if required_keys else "valid JSON"
+        full_prompt = (
+            f"Write ONLY a valid JSON object containing keys ({req_str}) into the file '{out_file}' "
+            f"AND print the raw JSON. Do not add explanations.\n\nTASK:\n{prompt}"
+        )
+        print(f"[OpenCode DeepSeek Free] JSON attempt {attempt + 1}...", flush=True)
+        res = subprocess.run(
+            ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", full_prompt],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=180
+        )
+        raw = ""
+        if os.path.exists(out_file):
+            raw = open(out_file, encoding="utf-8", errors="ignore").read().strip()
+            try:
+                os.remove(out_file)
+            except OSError:
+                pass
+        obj = _extract_json_obj(raw, required_keys) if raw else None
+        if obj is None:
+            combined = (res.stdout or "") + "\n" + (res.stderr or "")
+            obj = _extract_json_obj(combined, required_keys)
+        if obj is not None:
+            print("Provider: OpenCode (opencode/deepseek-v4.1-flash-free)", flush=True)
+            return obj
+        last_err = ((res.stdout or "") + (res.stderr or ""))[-400:]
+        print(f"[OpenCode JSON retry {attempt + 1}] failed, retrying...", flush=True)
+    raise RuntimeError(f"OpenCode DeepSeek Free JSON failed: {last_err}")
 
 def build_storyboard() -> dict:
     prompt = (
@@ -253,16 +250,14 @@ def step_plan():
             target_dur = get_duration(wav_path) + 0.4
         else:
             target_dur = float(sc.get("target_duration", 16.0))
-        code = generate_blender_code(sc, target_dur, fps=24)
-        with open(f"build/scene_{idx}.py", "w", encoding="utf-8") as sf:
-            sf.write(code)
         return {
             "scene_num": idx,
             "chapter_title": sc.get("chapter_title", f"SCENE {idx}"),
             "hud_equation": sc.get("hud_equation", ""),
             "narration": nar,
             "target_duration": target_dur,
-            "blender_code": code,
+            "scene_spec": sc,
+            "blender_code": "",
         }
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -289,6 +284,28 @@ def step_render(scene_idx: int):
 
     raw_mp4 = f"build/raw_{scene_idx}.mp4"
     frames_dir = f"build/frames_{scene_idx}"
+    if not code.strip():
+        os.makedirs(frames_dir, exist_ok=True)
+        n_frames = max(24, int(round(target_dur * 24)))
+        spec_json = json.dumps(sc.get("scene_spec", sc), ensure_ascii=False)
+        gen_prompt = (
+            f"Create a complete Blender 5.0 Python script at {py_path} for Scene {scene_idx}. "
+            f"Scene spec: {spec_json}. Duration: {target_dur:.2f}s at 24 fps ({n_frames} frames). "
+            f"Rules: 1) 1080x1920 vertical 9:16, dark cosmic neon Unreal-like style, bright Emission shaders, smooth 3D camera motion. "
+            f"2) Output PNG frames ONLY: scene.render.image_settings.file_format = 'PNG' and scene.render.filepath = '{frames_dir}/frame_' (NEVER FFMPEG). "
+            f"3) Blender 5.0: NEVER use scene.node_tree, scene.use_nodes, or Compositor. "
+            f"4) Support env TEST_FRAME=1: if os.environ.get('TEST_FRAME') == '1', set frame_end = frame_start so only 1 frame renders during test. "
+            f"5) Fast CPU render settings (16-24 samples). "
+            f"6) Write {py_path} and verify it by running: TEST_FRAME=1 blender -b --python-exit-code 1 -P {py_path}"
+        )
+        print(f"[OpenCode Scene {scene_idx}] Writing & testing Blender 5.0 scene with DeepSeek Free...", flush=True)
+        oc_gen = subprocess.run(
+            ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", gen_prompt],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240
+        )
+        print((oc_gen.stdout or oc_gen.stderr)[-600:], flush=True)
+        if os.path.exists(py_path):
+            code = open(py_path, encoding="utf-8").read()
     for attempt in range(3):
         if os.path.exists(raw_mp4):
             os.remove(raw_mp4)
