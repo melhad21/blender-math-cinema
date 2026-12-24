@@ -1,0 +1,110 @@
+name: Render 3D Blender Cinema (1080p)
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: '3D Math topic or prompt'
+        required: true
+        type: string
+      feedback:
+        description: 'Revision notes'
+        required: false
+        default: ''
+        type: string
+      audio_mode:
+        description: 'voice or music'
+        required: false
+        default: 'voice'
+        type: string
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Plan Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install -q --no-cache-dir requests edge-tts numpy
+      - name: AI 3D Storyboard, Voice & Blender Code
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
+          VIDEO_TOPIC: ${{ inputs.topic }}
+          USER_FEEDBACK: ${{ inputs.feedback }}
+          AUDIO_MODE: ${{ inputs.audio_mode }}
+        run: python3 engine3d.py --step plan
+      - name: Upload Plan Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-bundle
+          path: build/
+          retention-days: 1
+
+  render_scene:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender 4.0 + FFmpeg
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq blender ffmpeg
+          python3 -m pip install -q --no-cache-dir requests numpy
+      - name: Download Plan Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: plan-bundle
+          path: build/
+      - name: Render 3D Scene ${{ matrix.scene }} (1080p)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
+          AUDIO_MODE: ${{ inputs.audio_mode }}
+        run: python3 engine3d.py --step render --scene ${{ matrix.scene }}
+      - name: Upload Scene ${{ matrix.scene }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: scene-${{ matrix.scene }}
+          path: build/synced_${{ matrix.scene }}.mp4
+          retention-days: 1
+
+  assemble:
+    needs: [plan, render_scene]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Mastering Tools (Font + Whisper)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg curl fontconfig
+          sudo mkdir -p /usr/local/share/fonts
+          sudo curl -fsSL "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
+            -o /usr/local/share/fonts/Montserrat-ExtraBold.ttf || true
+          sudo fc-cache -f
+          python3 -m pip install -q --no-cache-dir requests faster-whisper edge-tts numpy
+      - name: Download All 6 3D Scenes
+        uses: actions/download-artifact@v4
+        with:
+          path: build_parts/
+      - name: Merge & Master 1080p Final Video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
+          AUDIO_MODE: ${{ inputs.audio_mode }}
+        run: |
+          mkdir -p build
+          cp -r build_parts/plan-bundle/* build/
+          for i in 1 2 3 4 5 6; do
+            cp build_parts/scene-$i/* build/
+          done
+          python3 engine3d.py --step assemble
+      - name: Upload Final 1080p Video (Direct To Phone)
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-1080p-video
+          path: build/final_1080p.mp4
+          retention-days: 1
