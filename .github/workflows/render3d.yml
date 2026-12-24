@@ -1,4 +1,4 @@
-name: Render 3D Blender Pro Cinema (1080p)
+name: Render 3D Blender Pro Cinema (1080p Turbo 18x)
 
 on:
   workflow_dispatch:
@@ -21,58 +21,65 @@ on:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Cloudflare WARP + Privoxy HTTP Bridge
-        run: |
-          set +e
-          CODENAME=$(lsb_release -cs)
-          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ ${CODENAME} main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp privoxy ffmpeg
-          sudo systemctl enable --now warp-svc
-          sleep 3
-          warp-cli --accept-tos registration new || true
-          warp-cli --accept-tos mode proxy || true
-          warp-cli --accept-tos proxy port 40000 || true
-          warp-cli --accept-tos connect || true
-          sleep 3
-          sudo sed -i '/^forward-socks5/d' /etc/privoxy/config
-          echo 'forward-socks5t / 127.0.0.1:40000 .' | sudo tee -a /etc/privoxy/config >/dev/null
-          sudo systemctl restart privoxy || sudo privoxy /etc/privoxy/config || true
-          sleep 2
-          echo "Direct IP: $(curl -s --max-time 6 https://ifconfig.me || echo unknown)"
-          echo "WARP HTTP Bridge IP: $(curl -s --max-time 8 -x http://127.0.0.1:8118 https://ifconfig.me || echo fallback)"
+      - name: Cache Official Blender 4.2 LTS (with OpenImageDenoise)
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blender-lts
+          key: blender-4.2-lts-linux-x64-v2
 
-      - name: Install OpenCode & Python Plan Tools
+      - name: Setup Blender 4.2 LTS + FFmpeg + Python Tools
         run: |
-          curl -fsSL https://opencode.ai/install | bash
-          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-          export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
-          opencode --version
-          python3 -m pip install --break-system-packages -q --no-cache-dir requests edge-tts numpy || \
-            python3 -m pip install -q --no-cache-dir requests edge-tts numpy
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg curl xz-utils espeak-ng \
+            libegl1 libgl1 libglu1-mesa libx11-6 libxrender1 libxi6 libxfixes3 \
+            libxxf86vm1 libxkbcommon0 libsm6 libice6 libgomp1
+          if [ ! -x "$HOME/.cache/blender-lts/blender" ]; then
+            mkdir -p "$HOME/.cache/blender-lts"
+            FILE=$(curl -fsSL --retry 3 https://download.blender.org/release/Blender4.2/ | grep -oE 'blender-4\.2\.[0-9]+-linux-x64\.tar\.xz' | sort -uV | tail -n 1 || true)
+            FILE=${FILE:-blender-4.2.7-linux-x64.tar.xz}
+            echo "Downloading official $FILE..."
+            if curl -fL --retry 3 --retry-delay 3 "https://download.blender.org/release/Blender4.2/$FILE" -o /tmp/blender.tar.xz; then
+              tar -xf /tmp/blender.tar.xz -C "$HOME/.cache/blender-lts" --strip-components=1
+              rm -f /tmp/blender.tar.xz
+            else
+              echo "Official download failed, installing apt blender fallback..."
+              sudo apt-get install -y -qq blender
+            fi
+          fi
+          if [ -x "$HOME/.cache/blender-lts/blender" ]; then
+            echo "$HOME/.cache/blender-lts" >> $GITHUB_PATH
+            "$HOME/.cache/blender-lts/blender" --version
+          else
+            blender --version
+          fi
+          python3 -m pip install --break-system-packages -q --no-cache-dir requests edge-tts numpy pillow || \
+            python3 -m pip install -q --no-cache-dir requests edge-tts numpy pillow
 
-      - name: AI 3D Storyboard (DeepSeek Free) & Voiceover (Gemini Puck)
+      - name: Plan Storyboard (NVIDIA Kimi/GLM) + Voiceover (Gemini Puck) + 6x Verified Blender Scripts
         env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           VIDEO_TOPIC: ${{ inputs.topic }}
           USER_FEEDBACK: ${{ inputs.feedback }}
           AUDIO_MODE: ${{ inputs.audio_mode }}
         run: python3 engine3d.py --step plan
 
-      - name: Upload Plan Bundle
+      - name: Upload Plan & Verified Scripts Bundle
         uses: actions/upload-artifact@v4
         with:
           name: plan-bundle
-          path: build/
+          path: |
+            build/scenes_bundle.json
+            build/scene_*_ai.py
+            build/voice_*.wav
           retention-days: 1
 
-  render_scene:
+  render_chunk:
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -80,45 +87,36 @@ jobs:
       fail-fast: false
       matrix:
         scene: [1, 2, 3, 4, 5, 6]
+        chunk: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Blender + Font + FFmpeg + Xvfb + WARP + Privoxy
-        run: |
-          set +e
-          CODENAME=$(lsb_release -cs)
-          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ ${CODENAME} main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq blender ffmpeg curl fontconfig xvfb privoxy cloudflare-warp
-          sudo mkdir -p /usr/local/share/fonts
-          sudo curl -fsSL "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
-            -o /usr/local/share/fonts/Montserrat-ExtraBold.ttf || true
-          sudo fc-cache -f
-          python3 -m pip install --break-system-packages -q --no-cache-dir numpy pillow || \
-            python3 -m pip install -q --no-cache-dir numpy pillow
-          blender --version
-          sudo systemctl enable --now warp-svc
-          sleep 3
-          warp-cli --accept-tos registration new || true
-          warp-cli --accept-tos mode proxy || true
-          warp-cli --accept-tos proxy port 40000 || true
-          warp-cli --accept-tos connect || true
-          sleep 3
-          sudo sed -i '/^forward-socks5/d' /etc/privoxy/config
-          echo 'forward-socks5t / 127.0.0.1:40000 .' | sudo tee -a /etc/privoxy/config >/dev/null
-          sudo systemctl restart privoxy || sudo privoxy /etc/privoxy/config || true
-          sleep 2
-          echo "Direct IP: $(curl -s --max-time 6 https://ifconfig.me || echo unknown)"
-          echo "WARP HTTP Bridge IP: $(curl -s --max-time 8 -x http://127.0.0.1:8118 https://ifconfig.me || echo fallback)"
+      - name: Restore Cached Blender 4.2 LTS
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blender-lts
+          key: blender-4.2-lts-linux-x64-v2
 
-      - name: Install OpenCode
+      - name: Setup Fast Render Runtime
         run: |
-          curl -fsSL https://opencode.ai/install | bash
-          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-          export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
-          opencode --version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg curl xz-utils \
+            libegl1 libgl1 libglu1-mesa libx11-6 libxrender1 libxi6 libxfixes3 \
+            libxxf86vm1 libxkbcommon0 libsm6 libice6 libgomp1
+          if [ ! -x "$HOME/.cache/blender-lts/blender" ]; then
+            mkdir -p "$HOME/.cache/blender-lts"
+            FILE=$(curl -fsSL --retry 3 https://download.blender.org/release/Blender4.2/ | grep -oE 'blender-4\.2\.[0-9]+-linux-x64\.tar\.xz' | sort -uV | tail -n 1 || true)
+            FILE=${FILE:-blender-4.2.7-linux-x64.tar.xz}
+            if curl -fL --retry 3 --retry-delay 3 "https://download.blender.org/release/Blender4.2/$FILE" -o /tmp/blender.tar.xz; then
+              tar -xf /tmp/blender.tar.xz -C "$HOME/.cache/blender-lts" --strip-components=1
+              rm -f /tmp/blender.tar.xz
+            else
+              sudo apt-get install -y -qq blender
+            fi
+          fi
+          if [ -x "$HOME/.cache/blender-lts/blender" ]; then
+            echo "$HOME/.cache/blender-lts" >> $GITHUB_PATH
+          fi
 
       - name: Download Plan Bundle
         uses: actions/download-artifact@v4
@@ -126,50 +124,51 @@ jobs:
           name: plan-bundle
           path: build/
 
-      - name: Render 3D Scene ${{ matrix.scene }} + Glass HUD (1080p)
-        env:
-          AUDIO_MODE: ${{ inputs.audio_mode }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: python3 engine3d.py --step render --scene ${{ matrix.scene }}
+      - name: Render Scene ${{ matrix.scene }} Chunk ${{ matrix.chunk }}/3
+        run: python3 engine3d.py --step render_chunk --scene ${{ matrix.scene }} --chunk ${{ matrix.chunk }} --chunks 3
 
-      - name: Upload Scene ${{ matrix.scene }}
+      - name: Upload Chunk S${{ matrix.scene }}C${{ matrix.chunk }}
         uses: actions/upload-artifact@v4
         with:
-          name: scene-${{ matrix.scene }}
-          path: build/synced_${{ matrix.scene }}.mp4
+          name: chunk-${{ matrix.scene }}-${{ matrix.chunk }}
+          path: build/chunk_${{ matrix.scene }}_${{ matrix.chunk }}.mp4
           retention-days: 1
 
   assemble:
-    needs: [plan, render_scene]
+    needs: [plan, render_chunk]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Mastering Tools (FFmpeg + Font + Whisper)
+      - name: Cache Whisper Model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-base-en-v1
+
+      - name: Setup Mastering Tools (FFmpeg + Font + Pillow + Whisper)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg curl fontconfig
           sudo mkdir -p /usr/local/share/fonts
-          sudo curl -fsSL "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
+          sudo curl -fsSL --retry 3 "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
             -o /usr/local/share/fonts/Montserrat-ExtraBold.ttf || true
           sudo fc-cache -f
-          python3 -m pip install --break-system-packages -q --no-cache-dir faster-whisper numpy || \
-            python3 -m pip install -q --no-cache-dir faster-whisper numpy
+          python3 -m pip install --break-system-packages -q --no-cache-dir faster-whisper numpy pillow || \
+            python3 -m pip install -q --no-cache-dir faster-whisper numpy pillow
 
-      - name: Download All Artifacts
+      - name: Download All 18 Chunks & Plan
         uses: actions/download-artifact@v4
         with:
           path: build_parts/
 
-      - name: Merge & Master 1080p Final Video
+      - name: Master 1080p Final Video (Glass HUD + Progress Bar + Captions + Ducking)
         env:
           AUDIO_MODE: ${{ inputs.audio_mode }}
         run: |
           mkdir -p build
           cp -rf build_parts/plan-bundle/* build/
-          for i in 1 2 3 4 5 6; do
-            cp -f build_parts/scene-$i/* build/
-          done
+          find build_parts -name "chunk_*.mp4" -exec cp -f {} build/ \;
           python3 engine3d.py --step assemble
 
       - name: Upload Final 1080p Video
