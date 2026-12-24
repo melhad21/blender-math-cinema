@@ -62,11 +62,11 @@ def call_ai_json(prompt: str, required_keys=("blender_code",)) -> dict:
             ],
             "temperature": 0.55,
         }
-        for attempt in range(3):
+        for attempt in range(1):
             try:
                 with API_LOCK:
                     time.sleep(2)
-                    r = requests.post(url, headers=headers, json=payload, timeout=240)
+                    r = requests.post(url, headers=headers, json=payload, timeout=45)
                 if r.status_code == 200:
                     parsed = parse_safe_json(r.json()["choices"][0]["message"]["content"])
                     if all(k in parsed and str(parsed[k]).strip() for k in required_keys):
@@ -94,7 +94,7 @@ def call_ai_json(prompt: str, required_keys=("blender_code",)) -> dict:
             try:
                 with API_LOCK:
                     time.sleep(4)
-                    r = requests.post(url, json=payload, timeout=240)
+                    r = requests.post(url, json=payload, timeout=45)
                 if r.status_code == 200:
                     parts = r.json()["candidates"][0]["content"]["parts"]
                     txt = "\n".join(p.get("text", "") for p in parts if not p.get("thought") and "text" in p)
@@ -288,7 +288,7 @@ def step_render(scene_idx: int):
         f.write(code)
 
     raw_mp4 = f"build/raw_{scene_idx}.mp4"
-    for attempt in range(3):
+    for attempt in range(1):
         if os.path.exists(raw_mp4):
             os.remove(raw_mp4)
         res = subprocess.run(["blender", "-b", "--python-exit-code", "1", "-P", py_path], capture_output=True, text=True)
