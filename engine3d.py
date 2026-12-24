@@ -222,15 +222,15 @@ def _get_free_opencode_models():
     return list(models)
 
 
-def _run_opencode(prompt: str, timeout: int = 240):
+def _run_opencode(prompt: str, timeout: int = 90):
     oc = _find_opencode()
-    models = _get_free_opencode_models()
+    models = _get_free_opencode_models()[:2]
     rotated = False
     last_out = ""
     i = 0
     while i < len(models):
         model = models[i]
-        print(f"[OpenCode] Running model: {model}", flush=True)
+        print(f"[OpenCode] Running model: {model} (timeout={timeout}s)", flush=True)
         try:
             res = subprocess.run(
                 [oc, "run", "-m", model, prompt],
@@ -239,7 +239,11 @@ def _run_opencode(prompt: str, timeout: int = 240):
             )
             combined = (res.stdout or "") + "\n" + (res.stderr or "")
         except subprocess.TimeoutExpired as ex:
-            combined = f"Timeout after {timeout}s: {ex}"
+            combined = f"Timeout after {timeout}s"
+            if ex.stdout:
+                combined += "\n" + str(ex.stdout)
+            if ex.stderr:
+                combined += "\n" + str(ex.stderr)
             res = None
         last_out = combined
         low = combined.lower()
@@ -253,14 +257,16 @@ def _run_opencode(prompt: str, timeout: int = 240):
             print(f"[OpenCode] Limit hit on {model}.", flush=True)
             if not rotated and _rotate_warp():
                 rotated = True
-                continue  # أعد نفس الموديل بـ IP جديد
+                continue
             i += 1
             continue
         if res is not None and res.returncode == 0:
             print(f"Provider: OpenCode ({model})", flush=True)
             return True, combined, model
+        print(f"[OpenCode] {model} failed/timed out: {combined.strip()[-250:]}", flush=True)
         i += 1
     return False, last_out, models[-1]
+
 
 
 def _extract_json_obj(text: str, required_keys):
@@ -475,10 +481,10 @@ def step_render(scene_idx: int):
             f"3) NEVER use FFMPEG in image_settings.file_format (use 'PNG') and set scene.render.filepath = '{frames_dir}/frame_'. "
             f"4) NEVER use scene.node_tree, scene.use_nodes, Compositor, or BLENDER_EEVEE_NEXT (removed in Blender 5.0). "
             f"5) Support TEST_FRAME=1: if os.environ.get('TEST_FRAME') == '1', set scene.frame_end = scene.frame_start. "
-            f"6) Write {py_path} and test 1 frame via: TEST_FRAME=1 blender -b --python-exit-code 1 -P {py_path}"
+            f"6) ONLY write the Python file {py_path} and stop immediately. DO NOT run blender or any shell commands."
         )
         print(f"[OpenCode Scene {scene_idx}] Generating & testing Blender 5.0 script...", flush=True)
-        _, out, _ = _run_opencode(gen_prompt, timeout=240)
+        _, out, _ = _run_opencode(gen_prompt, timeout=90)
         print(out[-500:], flush=True)
         if os.path.exists(py_path):
             code = open(py_path, encoding="utf-8").read()
@@ -510,10 +516,10 @@ def step_render(scene_idx: int):
             f"Rules: 1) CYCLES CPU (12 samples, use_denoising=True, max_bounces=2). "
             f"2) file_format = 'PNG' (NEVER FFMPEG). "
             f"3) NO scene.node_tree, NO scene.use_nodes, NO Compositor, NO BLENDER_EEVEE_NEXT. "
-            f"4) Support TEST_FRAME=1 and verify with: TEST_FRAME=1 blender -b --python-exit-code 1 -P {py_path}\n"
+            f"4) ONLY update the Python file {py_path} and stop immediately. DO NOT run blender or any shell commands.\n"
             f"Error (pngs={len(pngs)}):\n{err_tail}"
         )
-        _, oc_out, _ = _run_opencode(fix_prompt, timeout=240)
+        _, oc_out, _ = _run_opencode(fix_prompt, timeout=90)
         print(oc_out[-500:], flush=True)
         if os.path.exists(py_path):
             code = open(py_path, encoding="utf-8").read()
