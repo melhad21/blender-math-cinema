@@ -64,6 +64,11 @@ jobs:
         with:
           name: plan-bundle
           path: build/
+      - name: Install OpenCode Autonomous Agent
+        run: |
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
+
       - name: Render 3D Scene ${{ matrix.scene }} + Glass HUD (1080p)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

@@ -312,13 +312,24 @@ def step_render(scene_idx: int):
             break
         print(f"[Blender Scene {scene_idx}] Error (attempt {attempt + 1}), auto-fixing...", flush=True)
         print((res.stderr or res.stdout)[-800:], flush=True)
-        fixed = call_ai_json(
-            f"Fix this Blender 4.0 Python error. Render PNG frames using image_settings.file_format = 'PNG' (NEVER use FFMPEG). Return ONLY JSON with key 'blender_code':\n{(res.stderr or res.stdout)[-1500:]}\nCODE:\n{code}",
-            required_keys=("blender_code",),
+        err_tail = (res.stderr or res.stdout)[-1500:]
+        oc_prompt = (
+            f"Fix the Blender 5.0 Python script at {py_path} so that running "
+            f"'blender -b --python-exit-code 1 -P {py_path}' succeeds and renders PNG frames into '{frames_dir}/frame_'. "
+            f"Rules: 1) NEVER use FFMPEG in image_settings.file_format (use 'PNG'). "
+            f"2) NEVER use scene.node_tree, scene.use_nodes, or Compositor (removed in Blender 5.0). "
+            f"3) Keep bright neon Emission shaders and 1080x1920 vertical framing. "
+            f"4) Edit {py_path} directly and test it with blender until PNGs exist in {frames_dir}/.\n"
+            f"Last Error:\n{err_tail}"
         )
-        code = fixed["blender_code"]
-        with open(py_path, "w", encoding="utf-8") as f:
-            f.write(code)
+        print(f"[OpenCode Agent Scene {scene_idx}] Fixing with opencode/deepseek-v4.1-flash-free...", flush=True)
+        oc_res = subprocess.run(
+            ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", oc_prompt],
+            capture_output=True, text=True, timeout=180
+        )
+        print((oc_res.stdout or oc_res.stderr)[-600:], flush=True)
+        if os.path.exists(py_path):
+            code = open(py_path, encoding="utf-8").read()
     else:
         raise RuntimeError(f"Blender Scene {scene_idx} failed after 3 attempts.")
 
