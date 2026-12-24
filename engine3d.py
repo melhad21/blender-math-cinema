@@ -288,16 +288,32 @@ def step_render(scene_idx: int):
         f.write(code)
 
     raw_mp4 = f"build/raw_{scene_idx}.mp4"
-    for attempt in range(1):
+    frames_dir = f"build/frames_{scene_idx}"
+    for attempt in range(3):
         if os.path.exists(raw_mp4):
             os.remove(raw_mp4)
+        os.makedirs(frames_dir, exist_ok=True)
+        for old_f in os.listdir(frames_dir):
+            os.remove(os.path.join(frames_dir, old_f))
+        # Sanitize Blender code: force PNG frames instead of unsupported FFMPEG
+        clean_code = re.sub(r"file_format\s*=\s*['\"]FFMPEG['\"]", "file_format = 'PNG'", code)
+        clean_code = re.sub(r"^.*\.ffmpeg\..*$", "", clean_code, flags=re.M)
+        clean_code = re.sub(r"(\.render\.filepath\s*=\s*).*", f"\\1'{frames_dir}/frame_'", clean_code)
+        with open(py_path, "w", encoding="utf-8") as f:
+            f.write(clean_code)
         res = subprocess.run(["blender", "-b", "--python-exit-code", "1", "-P", py_path], capture_output=True, text=True)
+        pngs = sorted([f for f in os.listdir(frames_dir) if f.endswith(".png")])
+        if res.returncode == 0 and pngs:
+            subprocess.run([
+                "ffmpeg", "-y", "-framerate", "24", "-pattern_type", "glob",
+                "-i", f"{frames_dir}/*.png", "-c:v", "libx264", "-pix_fmt", "yuv420p", raw_mp4
+            ], check=True)
         if res.returncode == 0 and os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 5000:
             break
         print(f"[Blender Scene {scene_idx}] Error (attempt {attempt + 1}), auto-fixing...", flush=True)
         print((res.stderr or res.stdout)[-800:], flush=True)
         fixed = call_ai_json(
-            f"Fix this Blender 4.0 Python error. Ensure it renders to 'build/raw_{scene_idx}.mp4'. Return ONLY JSON with key 'blender_code':\n{(res.stderr or res.stdout)[-1500:]}\nCODE:\n{code}",
+            f"Fix this Blender 4.0 Python error. Render PNG frames using image_settings.file_format = 'PNG' (NEVER use FFMPEG). Return ONLY JSON with key 'blender_code':\n{(res.stderr or res.stdout)[-1500:]}\nCODE:\n{code}",
             required_keys=("blender_code",),
         )
         code = fixed["blender_code"]
