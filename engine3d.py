@@ -52,42 +52,86 @@ def parse_safe_json(raw_text: str) -> dict:
 
 
 
-def generate_voiceover(text: str, out_wav: str) -> str:
-    if GEMINI_KEY:
-        for m in ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"]:
-            try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={GEMINI_KEY}"
-                with API_LOCK:
-                    time.sleep(1.5)
-                    r = requests.post(
-                        url,
-                        json={
-                            "contents": [{"parts": [{"text": text}]}],
-                            "generationConfig": {
-                                "responseModalities": ["AUDIO"],
-                                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Puck"}}},
-                            },
-                        },
-                        timeout=120,
-                    )
-                if r.status_code == 200:
-                    pcm = base64.b64decode(r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
-                    if pcm:
-                        with wave.open(out_wav, "wb") as wf:
-                            wf.setnchannels(1)
-                            wf.setsampwidth(2)
-                            wf.setframerate(24000)
-                            wf.writeframes(pcm)
-                        print(f"Voiceover generated via {m} (Puck)", flush=True)
-                        return out_wav
-            except Exception as e:
-                print(f"TTS {m} skipped: {e}", flush=True)
+def generate_voiceover(text: str, wav_path: str):
+    import asyncio, base64, urllib.parse, urllib.request
+    os.makedirs(os.path.dirname(wav_path) or ".", exist_ok=True)
+    text = (text or "").strip()
+    if not text:
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "2", wav_path], check=True)
+        return
 
-    import edge_tts
-    tmp_mp3 = out_wav + ".mp3"
-    asyncio.run(edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+4%").save(tmp_mp3))
-    subprocess.run(["ffmpeg", "-y", "-i", tmp_mp3, "-ar", "24000", "-ac", "1", out_wav], check=True)
-    return out_wav
+    # 1) Gemini TTS (Puck) - الأولوية الأولى
+    gem_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gem_key:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={gem_key}"
+            payload = json.dumps({
+                "contents": [{"parts": [{"text": text}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Puck"}}}
+                }
+            }).encode("utf-8")
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            part = data["candidates"][0]["content"]["parts"][0]["inlineData"]
+            raw_audio = base64.b64decode(part["data"])
+            pcm_path = wav_path + ".pcm"
+            with open(pcm_path, "wb") as f:
+                f.write(raw_audio)
+            subprocess.run(["ffmpeg", "-y", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", pcm_path, wav_path], check=True, capture_output=True)
+            os.remove(pcm_path)
+            if os.path.exists(wav_path) and os.path.getsize(wav_path) > 1000:
+                print("[TTS] Provider: Gemini (Puck)", flush=True)
+                return
+        except Exception as e:
+            print(f"[TTS] Gemini Puck fallback ({e}), trying Edge-TTS via WARP...", flush=True)
+
+    # 2) Edge-TTS عبر بروكسي WARP/Privoxy باش ما يتبلوكاش الـ IP
+    proxy_url = None
+    try:
+        with socket.create_connection(("127.0.0.1", 8118), timeout=0.5):
+            proxy_url = "http://127.0.0.1:8118"
+    except OSError:
+        pass
+
+    mp3_path = wav_path + ".mp3"
+    for voice in ("en-US-AndrewNeural", "en-US-GuyNeural"):
+        try:
+            import edge_tts
+            async def _run_edge():
+                comm = edge_tts.Communicate(text, voice, proxy=proxy_url) if proxy_url else edge_tts.Communicate(text, voice)
+                await comm.save(mp3_path)
+            asyncio.run(_run_edge())
+            subprocess.run(["ffmpeg", "-y", "-i", mp3_path, "-ar", "24000", "-ac", "1", wav_path], check=True, capture_output=True)
+            if os.path.exists(mp3_path):
+                os.remove(mp3_path)
+            if os.path.exists(wav_path) and os.path.getsize(wav_path) > 1000:
+                print(f"[TTS] Provider: Edge-TTS ({voice}, proxy={bool(proxy_url)})", flush=True)
+                return
+        except Exception as e:
+            print(f"[TTS] Edge-TTS ({voice}) error: {e}", flush=True)
+
+    # 3) احتياط أخير: Google Translate TTS (بلا مكتبات إضافية)
+    try:
+        chunks = [text[i:i+180] for i in range(0, len(text), 180)]
+        with open(mp3_path, "wb") as out_f:
+            for ch in chunks:
+                q = urllib.parse.quote(ch)
+                u = f"https://translate.google.com/translate_tts?ie=UTF-8&tl=en&client=tw-ob&q={q}"
+                req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    out_f.write(r.read())
+        subprocess.run(["ffmpeg", "-y", "-i", mp3_path, "-ar", "24000", "-ac", "1", wav_path], check=True, capture_output=True)
+        if os.path.exists(mp3_path):
+            os.remove(mp3_path)
+        print("[TTS] Provider: Google TTS Fallback", flush=True)
+        return
+    except Exception as e:
+        print(f"[TTS] Fallback silence ({e})", flush=True)
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "5", wav_path], check=True)
+
 
 
 def get_duration(path: str) -> float:
