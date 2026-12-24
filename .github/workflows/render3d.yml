@@ -20,16 +20,18 @@ on:
 
 jobs:
   plan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Cloudflare WARP + Privoxy HTTP Bridge & Xvfb
+
+      - name: Setup Cloudflare WARP + Privoxy HTTP Bridge
         run: |
           set +e
+          CODENAME=$(lsb_release -cs)
           curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp privoxy xvfb
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ ${CODENAME} main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp privoxy ffmpeg
           sudo systemctl enable --now warp-svc
           sleep 3
           warp-cli --accept-tos registration new || true
@@ -41,29 +43,28 @@ jobs:
           echo 'forward-socks5t / 127.0.0.1:40000 .' | sudo tee -a /etc/privoxy/config >/dev/null
           sudo systemctl restart privoxy || sudo privoxy /etc/privoxy/config || true
           sleep 2
-          echo "Direct IP: $(curl -s --max-time 5 https://ifconfig.me || echo unknown)"
+          echo "Direct IP: $(curl -s --max-time 6 https://ifconfig.me || echo unknown)"
           echo "WARP HTTP Bridge IP: $(curl -s --max-time 8 -x http://127.0.0.1:8118 https://ifconfig.me || echo fallback)"
 
-      - name: Install OpenCode (DeepSeek Free)
+      - name: Install OpenCode & Python Plan Tools
         run: |
           curl -fsSL https://opencode.ai/install | bash
           echo "$HOME/.opencode/bin" >> $GITHUB_PATH
           echo "$HOME/.local/bin" >> $GITHUB_PATH
           export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
           opencode --version
+          python3 -m pip install --break-system-packages -q --no-cache-dir requests edge-tts numpy || \
+            python3 -m pip install -q --no-cache-dir requests edge-tts numpy
 
-      - name: Setup Plan Tools
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          python3 -m pip install -q --no-cache-dir requests edge-tts numpy
-      - name: AI 3D Storyboard, Voice (Puck) & Blender Code
+      - name: AI 3D Storyboard (DeepSeek Free) & Voiceover (Gemini Puck)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           VIDEO_TOPIC: ${{ inputs.topic }}
           USER_FEEDBACK: ${{ inputs.feedback }}
           AUDIO_MODE: ${{ inputs.audio_mode }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: python3 engine3d.py --step plan
+
       - name: Upload Plan Bundle
         uses: actions/upload-artifact@v4
         with:
@@ -73,7 +74,7 @@ jobs:
 
   render_scene:
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -81,25 +82,22 @@ jobs:
         scene: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blender 4.0 + Font + Pillow + FFmpeg
+
+      - name: Install Blender + Font + FFmpeg + Xvfb + WARP + Privoxy
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq blender ffmpeg curl fontconfig
+          set +e
+          CODENAME=$(lsb_release -cs)
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ ${CODENAME} main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq blender ffmpeg curl fontconfig xvfb privoxy cloudflare-warp
           sudo mkdir -p /usr/local/share/fonts
           sudo curl -fsSL "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
             -o /usr/local/share/fonts/Montserrat-ExtraBold.ttf || true
           sudo fc-cache -f
-          python3 -m pip install -q --no-cache-dir requests numpy pillow
-      - name: Download Plan Bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: plan-bundle
-          path: build/
-      - name: Setup Cloudflare WARP + Privoxy HTTP Bridge & Xvfb
-        run: |
-          set +e
-          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp privoxy xvfb
+          python3 -m pip install --break-system-packages -q --no-cache-dir numpy pillow || \
+            python3 -m pip install -q --no-cache-dir numpy pillow
+          blender --version
           sudo systemctl enable --now warp-svc
           sleep 3
           warp-cli --accept-tos registration new || true
@@ -111,19 +109,29 @@ jobs:
           echo 'forward-socks5t / 127.0.0.1:40000 .' | sudo tee -a /etc/privoxy/config >/dev/null
           sudo systemctl restart privoxy || sudo privoxy /etc/privoxy/config || true
           sleep 2
-          echo "Direct IP: $(curl -s --max-time 5 https://ifconfig.me || echo unknown)"
+          echo "Direct IP: $(curl -s --max-time 6 https://ifconfig.me || echo unknown)"
           echo "WARP HTTP Bridge IP: $(curl -s --max-time 8 -x http://127.0.0.1:8118 https://ifconfig.me || echo fallback)"
 
-      - name: Install OpenCode Autonomous Agent
+      - name: Install OpenCode
         run: |
           curl -fsSL https://opencode.ai/install | bash
           echo "$HOME/.opencode/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
+          opencode --version
+
+      - name: Download Plan Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: plan-bundle
+          path: build/
 
       - name: Render 3D Scene ${{ matrix.scene }} + Glass HUD (1080p)
         env:
           AUDIO_MODE: ${{ inputs.audio_mode }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: python3 engine3d.py --step render --scene ${{ matrix.scene }}
+
       - name: Upload Scene ${{ matrix.scene }}
         uses: actions/upload-artifact@v4
         with:
@@ -133,34 +141,38 @@ jobs:
 
   assemble:
     needs: [plan, render_scene]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Mastering Tools (Font + Whisper)
+
+      - name: Setup Mastering Tools (FFmpeg + Font + Whisper)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg curl fontconfig
           sudo mkdir -p /usr/local/share/fonts
           sudo curl -fsSL "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
             -o /usr/local/share/fonts/Montserrat-ExtraBold.ttf || true
           sudo fc-cache -f
-          python3 -m pip install -q --no-cache-dir requests faster-whisper edge-tts numpy
-      - name: Download All 6 3D Scenes
+          python3 -m pip install --break-system-packages -q --no-cache-dir faster-whisper numpy || \
+            python3 -m pip install -q --no-cache-dir faster-whisper numpy
+
+      - name: Download All Artifacts
         uses: actions/download-artifact@v4
         with:
           path: build_parts/
-      - name: Merge & Master 1080p Final Video (Progress Bar + Captions + Ducking)
+
+      - name: Merge & Master 1080p Final Video
         env:
           AUDIO_MODE: ${{ inputs.audio_mode }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           mkdir -p build
-          cp -r build_parts/plan-bundle/* build/
+          cp -rf build_parts/plan-bundle/* build/
           for i in 1 2 3 4 5 6; do
-            cp build_parts/scene-$i/* build/
+            cp -f build_parts/scene-$i/* build/
           done
           python3 engine3d.py --step assemble
-      - name: Upload Final 1080p Video (Direct To Phone)
+
+      - name: Upload Final 1080p Video
         uses: actions/upload-artifact@v4
         with:
           name: final-1080p-video
