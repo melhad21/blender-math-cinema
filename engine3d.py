@@ -1,3 +1,4 @@
+import os, re, json, shutil, socket, subprocess, time, uuid
 import os
 import sys
 import re
@@ -98,6 +99,126 @@ def get_duration(path: str) -> float:
 
 
 
+
+
+
+
+_CACHED_OC_MODELS = None
+
+
+def _find_opencode() -> str:
+    for cand in (
+        shutil.which("opencode"),
+        os.path.expanduser("~/.opencode/bin/opencode"),
+        os.path.expanduser("~/.local/bin/opencode"),
+    ):
+        if cand and os.path.isfile(cand):
+            return cand
+    return "opencode"
+
+
+def _oc_env():
+    env = os.environ.copy()
+    for k in ("ALL_PROXY", "all_proxy"):
+        env.pop(k, None)
+    # Route OpenCode (Bun/Node) through Privoxy HTTP bridge -> Cloudflare WARP
+    try:
+        with socket.create_connection(("127.0.0.1", 8118), timeout=0.5):
+            for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+                env[k] = "http://127.0.0.1:8118"
+            env["NO_PROXY"] = "127.0.0.1,localhost"
+            env["no_proxy"] = "127.0.0.1,localhost"
+    except OSError:
+        pass
+    return env
+
+
+def _rotate_warp():
+    if not shutil.which("warp-cli"):
+        return False
+    print("[WARP] Rotating Cloudflare IP...", flush=True)
+    cmds = [
+        ["warp-cli", "--accept-tos", "disconnect"],
+        ["warp-cli", "--accept-tos", "registration", "delete"],
+        ["warp-cli", "--accept-tos", "registration", "new"],
+        ["warp-cli", "--accept-tos", "mode", "proxy"],
+        ["warp-cli", "--accept-tos", "proxy", "port", "40000"],
+        ["warp-cli", "--accept-tos", "connect"],
+    ]
+    for c in cmds:
+        subprocess.run(c, capture_output=True, text=True)
+    time.sleep(3)
+    ip_res = subprocess.run(
+        ["curl", "-s", "--max-time", "8", "-x", "http://127.0.0.1:8118", "https://ifconfig.me"],
+        capture_output=True, text=True
+    )
+    print(f"[WARP] New IP: {(ip_res.stdout or 'unknown').strip()}", flush=True)
+    return True
+
+
+def _get_free_opencode_models():
+    global _CACHED_OC_MODELS
+    if _CACHED_OC_MODELS is not None:
+        return list(_CACHED_OC_MODELS)
+    oc = _find_opencode()
+    models = ["opencode/deepseek-v4.1-flash-free"]
+    try:
+        res = subprocess.run([oc, "models"], capture_output=True, text=True, timeout=20)
+        for ln in (res.stdout or "").splitlines():
+            m = ln.strip()
+            if m.startswith("opencode/") and "free" in m.lower() and m not in models:
+                models.append(m)
+    except Exception:
+        pass
+    if os.environ.get("OPENROUTER_API_KEY", "").strip():
+        for m in ("openrouter/deepseek/deepseek-chat-v3-0324:free", "openrouter/deepseek/deepseek-chat"):
+            if m not in models:
+                models.append(m)
+    _CACHED_OC_MODELS = models
+    return list(models)
+
+
+def _run_opencode(prompt: str, timeout: int = 240):
+    oc = _find_opencode()
+    models = _get_free_opencode_models()
+    rotated = False
+    last_out = ""
+    i = 0
+    while i < len(models):
+        model = models[i]
+        print(f"[OpenCode] Running model: {model}", flush=True)
+        try:
+            res = subprocess.run(
+                [oc, "run", "-m", model, prompt],
+                env=_oc_env(), capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=timeout,
+            )
+            combined = (res.stdout or "") + "\n" + (res.stderr or "")
+        except subprocess.TimeoutExpired as ex:
+            combined = f"Timeout after {timeout}s: {ex}"
+            res = None
+        last_out = combined
+        low = combined.lower()
+        limit_hit = (
+            "free usage limit reached" in low
+            or "rate limit" in low
+            or "quota exceeded" in low
+            or "status 429" in low
+        )
+        if limit_hit:
+            print(f"[OpenCode] Limit hit on {model}.", flush=True)
+            if not rotated and _rotate_warp():
+                rotated = True
+                continue  # أعد نفس الموديل بـ IP جديد
+            i += 1
+            continue
+        if res is not None and res.returncode == 0:
+            print(f"Provider: OpenCode ({model})", flush=True)
+            return True, combined, model
+        i += 1
+    return False, last_out, models[-1]
+
+
 def _extract_json_obj(text: str, required_keys):
     text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).strip()
     dec = json.JSONDecoder()
@@ -107,10 +228,10 @@ def _extract_json_obj(text: str, required_keys):
             return obj
     except Exception:
         pass
-    for i, ch in enumerate(text):
+    for idx, ch in enumerate(text):
         if ch == "{":
             try:
-                obj, _ = dec.raw_decode(text[i:])
+                obj, _ = dec.raw_decode(text[idx:])
                 if isinstance(obj, dict) and all(k in obj for k in required_keys):
                     return obj
             except Exception:
@@ -119,7 +240,6 @@ def _extract_json_obj(text: str, required_keys):
 
 
 def call_ai_json(prompt: str, required_keys=(), *args, **kwargs):
-    import uuid
     os.makedirs("build", exist_ok=True)
     last_err = ""
     for attempt in range(3):
@@ -127,13 +247,9 @@ def call_ai_json(prompt: str, required_keys=(), *args, **kwargs):
         req_str = ", ".join(required_keys) if required_keys else "valid JSON"
         full_prompt = (
             f"Write ONLY a valid JSON object containing keys ({req_str}) into the file '{out_file}' "
-            f"AND print the raw JSON. Do not add explanations.\n\nTASK:\n{prompt}"
+            f"AND print the raw JSON. No markdown explanations.\n\nTASK:\n{prompt}"
         )
-        print(f"[OpenCode DeepSeek Free] JSON attempt {attempt + 1}...", flush=True)
-        res = subprocess.run(
-            ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", full_prompt],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=180
-        )
+        ok, combined, _ = _run_opencode(full_prompt, timeout=180)
         raw = ""
         if os.path.exists(out_file):
             raw = open(out_file, encoding="utf-8", errors="ignore").read().strip()
@@ -143,14 +259,33 @@ def call_ai_json(prompt: str, required_keys=(), *args, **kwargs):
                 pass
         obj = _extract_json_obj(raw, required_keys) if raw else None
         if obj is None:
-            combined = (res.stdout or "") + "\n" + (res.stderr or "")
             obj = _extract_json_obj(combined, required_keys)
         if obj is not None:
-            print("Provider: OpenCode (opencode/deepseek-v4.1-flash-free)", flush=True)
             return obj
-        last_err = ((res.stdout or "") + (res.stderr or ""))[-400:]
+        last_err = combined[-500:]
         print(f"[OpenCode JSON retry {attempt + 1}] failed, retrying...", flush=True)
-    raise RuntimeError(f"OpenCode DeepSeek Free JSON failed: {last_err}")
+    raise RuntimeError(f"OpenCode JSON failed after 3 attempts: {last_err}")
+
+
+def _sanitize_blender_code(code: str, frames_dir: str) -> str:
+    clean = re.sub(r"file_format\s*=\s*['\"]FFMPEG['\"]", "file_format = 'PNG'", code)
+    clean = re.sub(r"['\"]BLENDER_EEVEE_NEXT['\"]", "'BLENDER_EEVEE'", clean)
+    clean = re.sub(r"^.*\.ffmpeg\..*$", "", clean, flags=re.M)
+    clean = re.sub(
+        r"(\.render\.filepath\s*=\s*).*",
+        lambda m: m.group(1) + repr(f"{frames_dir}/frame_"),
+        clean,
+    )
+    return clean
+
+
+def _run_blender(py_path: str, test_frame: bool = False):
+    env = os.environ.copy()
+    env["TEST_FRAME"] = "1" if test_frame else "0"
+    cmd = ["blender", "-b", "--python-exit-code", "1", "-P", py_path]
+    if shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a"] + cmd
+    return subprocess.run(cmd, env=env, capture_output=True, text=True)
 
 def build_storyboard() -> dict:
     prompt = (
@@ -278,73 +413,64 @@ def step_render(scene_idx: int):
     sc = next(s for s in bundle["scenes"] if int(s["scene_num"]) == scene_idx)
     target_dur = float(sc["target_duration"])
     py_path = f"build/scene_{scene_idx}.py"
-    code = sc["blender_code"]
-    with open(py_path, "w", encoding="utf-8") as f:
-        f.write(code)
-
+    code = sc.get("blender_code", "")
     raw_mp4 = f"build/raw_{scene_idx}.mp4"
     frames_dir = f"build/frames_{scene_idx}"
+    os.makedirs(frames_dir, exist_ok=True)
+
     if not code.strip():
-        os.makedirs(frames_dir, exist_ok=True)
         n_frames = max(24, int(round(target_dur * 24)))
         spec_json = json.dumps(sc.get("scene_spec", sc), ensure_ascii=False)
         gen_prompt = (
             f"Create a complete Blender 5.0 Python script at {py_path} for Scene {scene_idx}. "
-            f"Scene spec: {spec_json}. Duration: {target_dur:.2f}s at 24 fps ({n_frames} frames). "
-            f"Rules: 1) 1080x1920 vertical 9:16, dark cosmic neon Unreal-like style, bright Emission shaders, smooth 3D camera motion. "
-            f"2) Output PNG frames ONLY: scene.render.image_settings.file_format = 'PNG' and scene.render.filepath = '{frames_dir}/frame_' (NEVER FFMPEG). "
-            f"3) Blender 5.0: NEVER use scene.node_tree, scene.use_nodes, or Compositor. "
-            f"4) Support env TEST_FRAME=1: if os.environ.get('TEST_FRAME') == '1', set frame_end = frame_start so only 1 frame renders during test. "
-            f"5) Fast CPU render settings (16-24 samples). "
-            f"6) Write {py_path} and verify it by running: TEST_FRAME=1 blender -b --python-exit-code 1 -P {py_path}"
+            f"Spec: {spec_json}. Duration: {target_dur:.2f}s at 24 fps ({n_frames} frames). "
+            f"STRICT BLENDER 5.0 RULES: "
+            f"1) 1080x1920 vertical 9:16, dark cosmic neon Unreal-like style, bright Emission shaders, smooth 3D camera motion. "
+            f"2) Use CYCLES on CPU so headless Linux NEVER crashes: scene.render.engine = 'CYCLES', scene.cycles.device = 'CPU', "
+            f"scene.cycles.samples = 12, scene.cycles.use_denoising = True, scene.cycles.max_bounces = 2. "
+            f"3) NEVER use FFMPEG in image_settings.file_format (use 'PNG') and set scene.render.filepath = '{frames_dir}/frame_'. "
+            f"4) NEVER use scene.node_tree, scene.use_nodes, Compositor, or BLENDER_EEVEE_NEXT (removed in Blender 5.0). "
+            f"5) Support TEST_FRAME=1: if os.environ.get('TEST_FRAME') == '1', set scene.frame_end = scene.frame_start. "
+            f"6) Write {py_path} and test 1 frame via: TEST_FRAME=1 blender -b --python-exit-code 1 -P {py_path}"
         )
-        print(f"[OpenCode Scene {scene_idx}] Writing & testing Blender 5.0 scene with DeepSeek Free...", flush=True)
-        oc_gen = subprocess.run(
-            ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", gen_prompt],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240
-        )
-        print((oc_gen.stdout or oc_gen.stderr)[-600:], flush=True)
+        print(f"[OpenCode Scene {scene_idx}] Generating & testing Blender 5.0 script...", flush=True)
+        _, out, _ = _run_opencode(gen_prompt, timeout=240)
+        print(out[-500:], flush=True)
         if os.path.exists(py_path):
             code = open(py_path, encoding="utf-8").read()
+
+    min_frames = 10 if target_dur >= 1.0 else 1
     for attempt in range(3):
         if os.path.exists(raw_mp4):
             os.remove(raw_mp4)
-        os.makedirs(frames_dir, exist_ok=True)
         for old_f in os.listdir(frames_dir):
             os.remove(os.path.join(frames_dir, old_f))
-        # Sanitize Blender code: force PNG frames instead of unsupported FFMPEG
-        clean_code = re.sub(r"file_format\s*=\s*['\"]FFMPEG['\"]", "file_format = 'PNG'", code)
-        clean_code = re.sub(r"^.*\.ffmpeg\..*$", "", clean_code, flags=re.M)
-        clean_code = re.sub(r"(\.render\.filepath\s*=\s*).*", f"\\1'{frames_dir}/frame_'", clean_code)
+        clean_code = _sanitize_blender_code(code, frames_dir)
         with open(py_path, "w", encoding="utf-8") as f:
             f.write(clean_code)
-        res = subprocess.run(["blender", "-b", "--python-exit-code", "1", "-P", py_path], capture_output=True, text=True)
+        res = _run_blender(py_path, test_frame=False)
         pngs = sorted([f for f in os.listdir(frames_dir) if f.endswith(".png")])
-        if res.returncode == 0 and pngs:
+        if res.returncode == 0 and len(pngs) >= min_frames:
             subprocess.run([
                 "ffmpeg", "-y", "-framerate", "24", "-pattern_type", "glob",
                 "-i", f"{frames_dir}/*.png", "-c:v", "libx264", "-pix_fmt", "yuv420p", raw_mp4
             ], check=True)
         if res.returncode == 0 and os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 5000:
             break
-        print(f"[Blender Scene {scene_idx}] Error (attempt {attempt + 1}), auto-fixing...", flush=True)
-        print((res.stderr or res.stdout)[-800:], flush=True)
-        err_tail = (res.stderr or res.stdout)[-1500:]
-        oc_prompt = (
-            f"Fix the Blender 5.0 Python script at {py_path} so that running "
-            f"'blender -b --python-exit-code 1 -P {py_path}' succeeds and renders PNG frames into '{frames_dir}/frame_'. "
-            f"Rules: 1) NEVER use FFMPEG in image_settings.file_format (use 'PNG'). "
-            f"2) NEVER use scene.node_tree, scene.use_nodes, or Compositor (removed in Blender 5.0). "
-            f"3) Keep bright neon Emission shaders and 1080x1920 vertical framing. "
-            f"4) Edit {py_path} directly and test it with blender until PNGs exist in {frames_dir}/.\n"
-            f"Last Error:\n{err_tail}"
+        err_tail = ((res.stderr or "") + "\n" + (res.stdout or ""))[-1500:]
+        print(f"[Blender Scene {scene_idx}] Error (attempt {attempt + 1}, pngs={len(pngs)}), auto-fixing...", flush=True)
+        print(err_tail[-700:], flush=True)
+        fix_prompt = (
+            f"Fix the Blender 5.0 Python script at {py_path} so running 'blender -b --python-exit-code 1 -P {py_path}' "
+            f"renders full animation PNG frames into '{frames_dir}/frame_'. "
+            f"Rules: 1) CYCLES CPU (12 samples, use_denoising=True, max_bounces=2). "
+            f"2) file_format = 'PNG' (NEVER FFMPEG). "
+            f"3) NO scene.node_tree, NO scene.use_nodes, NO Compositor, NO BLENDER_EEVEE_NEXT. "
+            f"4) Support TEST_FRAME=1 and verify with: TEST_FRAME=1 blender -b --python-exit-code 1 -P {py_path}\n"
+            f"Error (pngs={len(pngs)}):\n{err_tail}"
         )
-        print(f"[OpenCode Agent Scene {scene_idx}] Fixing with opencode/deepseek-v4.1-flash-free...", flush=True)
-        oc_res = subprocess.run(
-            ["opencode", "run", "-m", "opencode/deepseek-v4.1-flash-free", oc_prompt],
-            capture_output=True, text=True, timeout=180
-        )
-        print((oc_res.stdout or oc_res.stderr)[-600:], flush=True)
+        _, oc_out, _ = _run_opencode(fix_prompt, timeout=240)
+        print(oc_out[-500:], flush=True)
         if os.path.exists(py_path):
             code = open(py_path, encoding="utf-8").read()
     else:

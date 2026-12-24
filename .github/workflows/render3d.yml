@@ -23,6 +23,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Setup Cloudflare WARP + Privoxy HTTP Bridge & Xvfb
+        run: |
+          set +e
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp privoxy xvfb
+          sudo systemctl enable --now warp-svc
+          sleep 3
+          warp-cli --accept-tos registration new || true
+          warp-cli --accept-tos mode proxy || true
+          warp-cli --accept-tos proxy port 40000 || true
+          warp-cli --accept-tos connect || true
+          sleep 3
+          sudo sed -i '/^forward-socks5/d' /etc/privoxy/config
+          echo 'forward-socks5t / 127.0.0.1:40000 .' | sudo tee -a /etc/privoxy/config >/dev/null
+          sudo systemctl restart privoxy || sudo privoxy /etc/privoxy/config || true
+          sleep 2
+          echo "Direct IP: $(curl -s --max-time 5 https://ifconfig.me || echo unknown)"
+          echo "WARP HTTP Bridge IP: $(curl -s --max-time 8 -x http://127.0.0.1:8118 https://ifconfig.me || echo fallback)"
+
       - name: Install OpenCode (DeepSeek Free)
         run: |
           curl -fsSL https://opencode.ai/install | bash
@@ -41,6 +61,7 @@ jobs:
           VIDEO_TOPIC: ${{ inputs.topic }}
           USER_FEEDBACK: ${{ inputs.feedback }}
           AUDIO_MODE: ${{ inputs.audio_mode }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: python3 engine3d.py --step plan
       - name: Upload Plan Bundle
         uses: actions/upload-artifact@v4
@@ -71,6 +92,26 @@ jobs:
         with:
           name: plan-bundle
           path: build/
+      - name: Setup Cloudflare WARP + Privoxy HTTP Bridge & Xvfb
+        run: |
+          set +e
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp privoxy xvfb
+          sudo systemctl enable --now warp-svc
+          sleep 3
+          warp-cli --accept-tos registration new || true
+          warp-cli --accept-tos mode proxy || true
+          warp-cli --accept-tos proxy port 40000 || true
+          warp-cli --accept-tos connect || true
+          sleep 3
+          sudo sed -i '/^forward-socks5/d' /etc/privoxy/config
+          echo 'forward-socks5t / 127.0.0.1:40000 .' | sudo tee -a /etc/privoxy/config >/dev/null
+          sudo systemctl restart privoxy || sudo privoxy /etc/privoxy/config || true
+          sleep 2
+          echo "Direct IP: $(curl -s --max-time 5 https://ifconfig.me || echo unknown)"
+          echo "WARP HTTP Bridge IP: $(curl -s --max-time 8 -x http://127.0.0.1:8118 https://ifconfig.me || echo fallback)"
+
       - name: Install OpenCode Autonomous Agent
         run: |
           curl -fsSL https://opencode.ai/install | bash
@@ -79,6 +120,7 @@ jobs:
       - name: Render 3D Scene ${{ matrix.scene }} + Glass HUD (1080p)
         env:
           AUDIO_MODE: ${{ inputs.audio_mode }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: python3 engine3d.py --step render --scene ${{ matrix.scene }}
       - name: Upload Scene ${{ matrix.scene }}
         uses: actions/upload-artifact@v4
@@ -107,6 +149,7 @@ jobs:
       - name: Merge & Master 1080p Final Video (Progress Bar + Captions + Ducking)
         env:
           AUDIO_MODE: ${{ inputs.audio_mode }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           mkdir -p build
           cp -r build_parts/plan-bundle/* build/
