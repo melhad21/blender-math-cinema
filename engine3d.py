@@ -135,6 +135,7 @@ def generate_voiceover(text: str, out_wav: str) -> str:
                             wf.setsampwidth(2)
                             wf.setframerate(24000)
                             wf.writeframes(pcm)
+                        print(f"Voiceover generated via {m} (Puck)", flush=True)
                         return out_wav
             except Exception as e:
                 print(f"TTS {m} skipped: {e}", flush=True)
@@ -156,19 +157,19 @@ def get_duration(path: str) -> float:
 
 def build_storyboard() -> dict:
     prompt = (
-        "You are an elite 3D Blender & Motion Graphics Director (Unreal Engine neon sci-fi aesthetic + 3Blue1Brown clarity).\n"
-        "Design a jaw-dropping 9:16 vertical 3D math video lasting 95 to 120 seconds (6 scenes).\n"
+        "You are an elite 3D Blender & Motion Graphics Director (Unreal Engine neon sci-fi aesthetic + 3Blue1Brown visual storytelling).\n"
+        "Design a jaw-dropping 9:16 vertical 3D math video lasting 95 to 125 seconds (EXACTLY 6 scenes).\n"
         f"TOPIC: {TOPIC}\n"
         f"USER FEEDBACK: {FEEDBACK if FEEDBACK else 'None'}\n\n"
         "Return STRICT JSON ONLY with keys:\n"
         "- 'title': short catchy title (max 5 words)\n"
         "- 'scenes': list of 6 objects, each with:\n"
         "   - 'scene_num': integer 1..6\n"
-        "   - 'chapter_title': short 2-4 word HUD header\n"
-        "   - 'hud_equation': clean short equation/text for the Remotion HUD overlay (e.g. 'a^2 + b^2 = c^2')\n"
-        "   - 'narration': 30 to 42 words punchy English voiceover (no stage directions)\n"
-        "   - 'target_duration': float 14.0 to 18.0\n"
-        "   - 'visual_3d_plan': exact 3D Blender objects (glowing spheres, toruses, cubes, curves, glowing grid floor, camera orbit).\n"
+        "   - 'chapter_title': short 2-4 word HUD header (e.g. '01 // THE PARADOX')\n"
+        "   - 'hud_equation': clean short equation/formula for the top glass HUD card (e.g. 'a^2 + b^2 = c^2')\n"
+        "   - 'narration': 32 to 44 words punchy, high-retention English voiceover (no stage directions)\n"
+        "   - 'target_duration': float 15.0 to 19.0\n"
+        "   - 'visual_3d_plan': rich 3D Blender choreography (glowing neon meshes, reflective dark metallic floor, floating geometric arrays, smooth orbital camera).\n"
     )
     return call_ai_json(prompt, required_keys=("title", "scenes"))
 
@@ -176,40 +177,66 @@ def build_storyboard() -> dict:
 def generate_blender_code(scene: dict, target_dur: float, fps: int = 24) -> str:
     frames = max(48, int(round(target_dur * fps)))
     prompt = (
-        "You are a Master Blender 4.0 Python (`bpy`) 3D Animator.\n"
+        "You are a Master Blender 4.0 Python (`bpy`) 3D Cinema Animator.\n"
         f"Write a COMPLETE, BUG-FREE headless Blender Python script for Scene {scene['scene_num']}/6.\n"
         f"CHAPTER: {scene['chapter_title']}\n"
         f"3D VISUAL PLAN: {scene['visual_3d_plan']}\n"
         f"EXACT FRAME COUNT: {frames} frames at {fps} fps (1080x1920 vertical).\n\n"
-        "### STRICT BLENDER 4.0 HEADLESS RULES (ZERO ERRORS):\n"
-        "1. Start with `import bpy, math` and clear the scene: `bpy.ops.wm.read_factory_settings(use_empty=True)`.\n"
-        "2. Set render engine to `CYCLES` on `CPU` with fast cinema settings:\n"
+        "### STRICT BLENDER 4.0 HEADLESS CINEMA RULES (ZERO ERRORS):\n"
+        "1. Start with `import bpy, math` and reset cleanly: `bpy.ops.wm.read_factory_settings(use_empty=True)`.\n"
+        "2. Set render engine to `CYCLES` on `CPU` with fast high-quality denoising:\n"
         "   `scene = bpy.context.scene`\n"
         "   `scene.render.engine = 'CYCLES'`\n"
         "   `scene.cycles.device = 'CPU'`\n"
-        "   `scene.cycles.samples = 12`\n"
+        "   `scene.cycles.samples = 16`\n"
+        "   `scene.cycles.use_adaptive_sampling = True`\n"
+        "   `scene.cycles.adaptive_threshold = 0.05`\n"
         "   `scene.cycles.use_denoising = True`\n"
-        "   `scene.cycles.max_bounces = 2`\n"
-        "   `scene.render.resolution_x = 1080`\n"
-        "   `scene.render.resolution_y = 1920`\n"
-        "   `scene.render.resolution_percentage = 100`\n"
-        f"   `scene.render.fps = {fps}`\n"
-        f"   `scene.frame_start = 1; scene.frame_end = {frames}`\n"
-        "   `scene.render.image_settings.file_format = 'FFMPEG'`\n"
-        "   `scene.render.ffmpeg.format = 'MPEG4'`\n"
-        "   `scene.render.ffmpeg.codec = 'H264'`\n"
+        "   `scene.cycles.max_bounces = 3`\n"
+        "   `scene.render.resolution_x = 1080; scene.render.resolution_y = 1920; scene.render.resolution_percentage = 100`\n"
+        f"   `scene.render.fps = {fps}; scene.frame_start = 1; scene.frame_end = {frames}`\n"
+        "   `scene.render.image_settings.file_format = 'FFMPEG'; scene.render.ffmpeg.format = 'MPEG4'; scene.render.ffmpeg.codec = 'H264'`\n"
         f"   `scene.render.filepath = 'build/raw_{scene['scene_num']}.mp4'`\n"
-        "3. WORLD & NEON MATERIALS: Set dark deep-space world background `(0.01, 0.015, 0.035, 1.0)`. "
-        "Create glowing `Emission` materials (cyan `(0, 0.96, 0.83, 1)`, magenta `(0.95, 0.35, 0.71, 1)`, gold `(1.0, 0.89, 0.25, 1)`) "
-        "with `Strength = 6.0` so objects glow like Unreal Engine neon.\n"
-        "4. CAMERA & ANIMATION: Add a Camera pointing at `(0, 0, 0)` using a Track-To constraint or clean rotation, "
-        "and animate smooth 3D orbital camera motion + object transforms using `obj.keyframe_insert(data_path=..., frame=...)`.\n"
-        "5. End the script with `bpy.ops.render.render(animation=True)`.\n"
-        "6. NEVER use deprecated Blender 2.8/3.x properties (e.g. no `use_bloom`, no `Principled BSDF` specular/subsurface legacy names). Stick to `ShaderNodeEmission` and `ShaderNodeBsdfPrincipled` with `Base Color`, `Metallic`, `Roughness`.\n\n"
+        "3. NATIVE UNREAL-STYLE FOG GLOW COMPOSITOR:\n"
+        "   Enable `scene.use_nodes = True`, clear nodes, add `CompositorNodeRLayers`, `CompositorNodeGlare` (set `glare_type = 'FOG_GLOW'`, `quality = 'MEDIUM'`, `threshold = 0.8`, `mix = 0.0`, `size = 7`), and `CompositorNodeComposite`, and link them.\n"
+        "4. WORLD, FLOOR & NEON MATERIALS:\n"
+        "   - Create a World with dark midnight-blue background `(0.008, 0.012, 0.028, 1.0)`.\n"
+        "   - Add a large dark reflective metallic floor plane at `z = -2.2` (`Base Color = (0.02, 0.025, 0.05, 1)`, `Metallic = 0.85`, `Roughness = 0.18`) so neon 3D objects reflect on the ground!\n"
+        "   - Use glowing `ShaderNodeEmission` materials (`Strength = 8.0`) in Cyan `(0, 0.96, 0.83, 1)`, Magenta `(0.95, 0.35, 0.71, 1)`, and Gold `(1.0, 0.89, 0.25, 1)`.\n"
+        "5. CAMERA & FRAMING: Add a Camera at a great angle pointing at `(0, 0, 0)` via Track-To constraint to an Empty at `(0, 0, 0)`, and animate smooth orbital camera movement + 3D object animations using `keyframe_insert`. Keep main 3D action centered vertically so it does not collide with top HUD or bottom captions.\n"
+        "6. End with `bpy.ops.render.render(animation=True)`.\n"
+        "7. NEVER use deprecated Blender 2.8/3.x properties.\n\n"
         "Return STRICT JSON ONLY with key 'blender_code'."
     )
     res = call_ai_json(prompt, required_keys=("blender_code",))
     return res["blender_code"]
+
+
+def create_glass_hud_png(chapter_title: str, equation: str, out_png: str):
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    font_path = "/usr/local/share/fonts/Montserrat-ExtraBold.ttf"
+    if not os.path.exists(font_path):
+        font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+    f_chap = ImageFont.truetype(font_path, 38)
+    f_eq = ImageFont.truetype(font_path, 52)
+
+    # Top Glassmorphic Card (Remotion / Hyperframes style)
+    card_box = [70, 95, 1010, 295]
+    draw.rounded_rectangle(card_box, radius=28, fill=(10, 14, 28, 195), outline=(0, 245, 212, 220), width=4)
+
+    chap_txt = chapter_title.strip().upper()[:34]
+    eq_txt = equation.strip()[:28]
+
+    draw.text((540, 148), chap_txt, font=f_chap, fill=(0, 245, 212, 255), anchor="mm")
+    if eq_txt:
+        draw.text((540, 230), eq_txt, font=f_eq, fill=(255, 255, 255, 255), anchor="mm")
+
+    img.save(out_png)
 
 
 def step_plan():
@@ -225,13 +252,13 @@ def step_plan():
             generate_voiceover(nar, wav_path)
             target_dur = get_duration(wav_path) + 0.4
         else:
-            target_dur = float(sc.get("target_duration", 15.0))
+            target_dur = float(sc.get("target_duration", 16.0))
         code = generate_blender_code(sc, target_dur, fps=24)
         with open(f"build/scene_{idx}.py", "w", encoding="utf-8") as sf:
             sf.write(code)
         return {
             "scene_num": idx,
-            "chapter_title": sc.get("chapter_title", f"Scene {idx}"),
+            "chapter_title": sc.get("chapter_title", f"SCENE {idx}"),
             "hud_equation": sc.get("hud_equation", ""),
             "narration": nar,
             "target_duration": target_dur,
@@ -279,33 +306,52 @@ def step_render(scene_idx: int):
     else:
         raise RuntimeError(f"Blender Scene {scene_idx} failed after 3 attempts.")
 
+    # Generate Glass HUD overlay PNG for this scene
+    hud_png = f"build/hud_{scene_idx}.png"
+    create_glass_hud_png(sc.get("chapter_title", f"SCENE {scene_idx}"), sc.get("hud_equation", ""), hud_png)
+
     raw_dur = max(0.5, get_duration(raw_mp4))
     ratio = max(0.7, min(1.6, target_dur / raw_dur))
     synced_mp4 = f"build/synced_{scene_idx}.mp4"
     subprocess.run([
-        "ffmpeg", "-y", "-i", raw_mp4,
-        "-vf", f"setpts={ratio:.4f}*PTS,tpad=stop_mode=clone:stop_duration=10,fps=30",
-        "-t", f"{target_dur:.3f}",
+        "ffmpeg", "-y", "-i", raw_mp4, "-i", hud_png,
+        "-filter_complex",
+        f"[0:v]setpts={ratio:.4f}*PTS,tpad=stop_mode=clone:stop_duration=10,fps=30[bg];"
+        f"[bg][1:v]overlay=0:0[v]",
+        "-map", "[v]", "-t", f"{target_dur:.3f}",
         "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
         synced_mp4,
     ], check=True)
-    print(f"[Blender Scene {scene_idx}] 1080p 3D Render Done!", flush=True)
+    print(f"[Blender Scene {scene_idx}] 1080p 3D + Glass HUD Done!", flush=True)
 
 
-def generate_bgm_sfx(total_dur: float, boundaries: list, out_wav: str = "build/bgm_sfx.wav") -> str:
+def generate_cinematic_bgm_sfx(total_dur: float, boundaries: list, out_wav: str = "build/bgm_sfx.wav") -> str:
     sr = 44100
     n = int(sr * max(2.0, total_dur))
     t = np.linspace(0, total_dur, n, endpoint=False)
-    pulse = 0.7 + 0.3 * np.sin(2 * np.pi * (110.0 / 60.0) * t) ** 4
-    bgm = (0.20 * np.sin(2 * np.pi * 110 * t) + 0.12 * np.sin(2 * np.pi * 164.81 * t) + 0.08 * np.sin(2 * np.pi * 220 * t)) * pulse
+
+    # Rich cinematic sub-bass + harmonic synth pad + subtle 112 BPM pulse
+    pulse = 0.72 + 0.28 * np.sin(2 * np.pi * (112.0 / 60.0) * t) ** 4
+    sub = 0.24 * np.sin(2 * np.pi * 55.0 * t)
+    pad = (
+        0.16 * np.sin(2 * np.pi * 110.0 * t)
+        + 0.11 * np.sin(2 * np.pi * 164.81 * t)
+        + 0.08 * np.sin(2 * np.pi * 220.0 * t)
+        + 0.05 * np.sin(2 * np.pi * 329.63 * t)
+    ) * pulse
+
     sfx = np.zeros_like(t)
     for b in [0.0] + boundaries:
         idx = int(b * sr)
-        w = int(0.45 * sr)
+        w = int(0.5 * sr)
         if idx + w < n:
-            wt = np.linspace(0, 0.45, w)
-            sfx[idx:idx + w] += np.random.normal(0, 1, w) * (np.sin(np.pi * wt / 0.45) ** 2) * 0.28
-    mix = np.clip(bgm * (0.65 if AUDIO_MODE == "music" else 0.34) + sfx * 0.65, -0.95, 0.95)
+            wt = np.linspace(0, 0.5, w)
+            whoosh = np.random.normal(0, 1, w) * (np.sin(np.pi * wt / 0.5) ** 2) * 0.28
+            chime = np.sin(2 * np.pi * (520 + 680 * np.exp(-wt * 16)) * wt) * np.exp(-wt * 14) * 0.24
+            sfx[idx:idx + w] += whoosh + chime
+
+    gain = 0.65 if AUDIO_MODE == "music" else 0.34
+    mix = np.clip((sub + pad) * gain + sfx * 0.65, -0.95, 0.95)
     with wave.open(out_wav, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -368,15 +414,14 @@ def step_assemble():
     subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "build/vlist.txt", "-c", "copy", "build/video_master.mp4"], check=True)
 
     total_dur = get_duration("build/video_master.mp4")
-    bgm_sfx = generate_bgm_sfx(total_dur + 0.5, boundaries[:-1])
+    bgm_sfx = generate_cinematic_bgm_sfx(total_dur + 0.5, boundaries[:-1])
     out = "build/final_1080p.mp4"
 
-    # Neon Bloom Glow + Hyperframes-style Top Progress Bar
-    glow_hud = (
-        "[0:v]split=2[orig][blur];"
-        "[blur]gblur=sigma=14:steps=2[glow];"
-        "[orig][glow]blend=all_mode=screen:all_opacity=0.42,"
-        "vignette=PI/6,eq=contrast=1.08:saturation=1.25"
+    # Real Animated Neon Progress Bar at top + Subtle Vignette & Color Polish
+    bar_chain = (
+        f"[0:v]vignette=PI/7,eq=contrast=1.06:saturation=1.18[base];"
+        f"color=c=#00F5D4:s=1080x14:d={total_dur:.2f}[bar];"
+        f"[base][bar]overlay=x='-1080+(1080*t/{total_dur:.2f})':y=0"
     )
 
     if AUDIO_MODE == "voice" and voice_files:
@@ -388,7 +433,7 @@ def step_assemble():
         subprocess.run([
             "ffmpeg", "-y", "-i", "build/video_master.mp4", "-i", "build/voice_master.wav", "-i", bgm_sfx,
             "-filter_complex",
-            f"{glow_hud},ass={ass}[v];"
+            f"{bar_chain},ass={ass}[v];"
             f"[1:a]aresample=44100,volume=1.32,asplit=2[vo_sc][vo_mix];"
             f"[2:a][vo_sc]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=250[ducked];"
             f"[vo_mix][ducked]amix=inputs=2:duration=shortest:normalize=0[a]",
@@ -399,12 +444,12 @@ def step_assemble():
     else:
         subprocess.run([
             "ffmpeg", "-y", "-i", "build/video_master.mp4", "-i", bgm_sfx,
-            "-filter_complex", f"{glow_hud}[v]",
+            "-filter_complex", f"{bar_chain}[v]",
             "-map", "[v]", "-map", "1:a", "-t", f"{total_dur:.2f}",
             "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", out,
         ], check=True)
-    print(f"MASTERED 1080p 3D BLENDER VIDEO ({total_dur:.1f}s): {out}", flush=True)
+    print(f"MASTERED 1080p 3D BLENDER PRO VIDEO ({total_dur:.1f}s): {out}", flush=True)
 
 
 if __name__ == "__main__":

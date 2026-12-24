@@ -1,4 +1,4 @@
-name: Render 3D Blender Cinema (1080p)
+name: Render 3D Blender Pro Cinema (1080p)
 
 on:
   workflow_dispatch:
@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           python3 -m pip install -q --no-cache-dir requests edge-tts numpy
-      - name: AI 3D Storyboard, Voice & Blender Code
+      - name: AI 3D Storyboard, Voice (Puck) & Blender Code
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
@@ -51,16 +51,20 @@ jobs:
         scene: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blender 4.0 + FFmpeg
+      - name: Install Blender 4.0 + Font + Pillow + FFmpeg
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq blender ffmpeg
-          python3 -m pip install -q --no-cache-dir requests numpy
+          sudo apt-get update -qq && sudo apt-get install -y -qq blender ffmpeg curl fontconfig
+          sudo mkdir -p /usr/local/share/fonts
+          sudo curl -fsSL "https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-ExtraBold.ttf" \
+            -o /usr/local/share/fonts/Montserrat-ExtraBold.ttf || true
+          sudo fc-cache -f
+          python3 -m pip install -q --no-cache-dir requests numpy pillow
       - name: Download Plan Bundle
         uses: actions/download-artifact@v4
         with:
           name: plan-bundle
           path: build/
-      - name: Render 3D Scene ${{ matrix.scene }} (1080p)
+      - name: Render 3D Scene ${{ matrix.scene }} + Glass HUD (1080p)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
@@ -90,7 +94,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: build_parts/
-      - name: Merge & Master 1080p Final Video
+      - name: Merge & Master 1080p Final Video (Progress Bar + Captions + Ducking)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
